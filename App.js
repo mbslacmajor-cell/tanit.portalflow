@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Linking, Pressable, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import * as Network from 'expo-network';
 
-const DEFAULT_GATEWAY = 'http://192.168.50.1';
+const DEFAULT_GATEWAY = 'http://192.168.50.1:8787';
+const TIMEOUT_MS = 8000;
 const DEFAULT_TARGET = 'https://www.facebook.com/';
 
 function normalizeGateway(value) {
@@ -18,23 +21,85 @@ function validateTarget(value) {
   }
 }
 
+async function request(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function explainError(error, gatewayUrl) {
+  if (error && error.name === 'AbortError') {
+    return `Aucune réponse de ${gatewayUrl} après ${TIMEOUT_MS / 1000} s. Le téléphone est-il connecté au Wi-Fi de la passerelle ? (les données mobiles peuvent bloquer l’accès : désactivez-les un instant)`;
+  }
+  if (error && /^HTTP/.test(error.message || '')) {
+    return `La passerelle répond mais pas avec l’API PortalFlow (${error.message}). Vérifiez le port et que le service PortalFlow est démarré.`;
+  }
+  return `Connexion impossible à ${gatewayUrl}. Vérifiez : 1) Wi-Fi connecté au bon réseau, 2) adresse IP et port, 3) service PortalFlow démarré sur la passerelle.`;
+}
+
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <Main />
+    </SafeAreaProvider>
+  );
+}
+
+function Main() {
   const [gateway, setGateway] = useState(DEFAULT_GATEWAY);
   const [target, setTarget] = useState(DEFAULT_TARGET);
   const [status, setStatus] = useState({ type: 'idle', text: 'Prêt à tester votre passerelle.' });
   const [busy, setBusy] = useState(false);
   const gatewayUrl = useMemo(() => normalizeGateway(gateway), [gateway]);
 
+  async function detectGateway() {
+    setBusy(true);
+    setStatus({ type: 'working', text: 'Lecture du réseau Wi-Fi…' });
+    try {
+      const state = await Network.getNetworkStateAsync();
+      if (state.type !== Network.NetworkStateType.WIFI || !state.isConnected) {
+        setStatus({ type: 'error', text: 'Le téléphone n’est pas connecté à un Wi-Fi. Touchez « Ouvrir les réglages Wi-Fi », rejoignez le réseau de votre passerelle, puis revenez ici.' });
+        return;
+      }
+      const ip = await Network.getIpAddressAsync();
+      const match = /^(\d+)\.(\d+)\.(\d+)\.\d+$/.exec(ip || '');
+      if (!match) throw new Error('IP illisible');
+      const guess = `http://${match[1]}.${match[2]}.${match[3]}.1:8787`;
+      setGateway(guess);
+      setStatus({ type: 'success', text: `Wi-Fi détecté (IP du téléphone : ${ip}). Adresse probable de la passerelle : ${guess}. Touchez « Tester la passerelle ».` });
+    } catch {
+      setStatus({ type: 'error', text: 'Impossible de lire l’état du Wi-Fi. Saisissez l’adresse de la passerelle à la main.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openWifiSettings() {
+    try {
+      if (Platform.OS === 'android') {
+        await Linking.sendIntent('android.settings.WIFI_SETTINGS');
+      } else {
+        await Linking.openSettings();
+      }
+    } catch {
+      Linking.openSettings();
+    }
+  }
+
   async function testGateway() {
     setBusy(true);
     setStatus({ type: 'working', text: 'Recherche du service PortalFlow sur la passerelle…' });
     try {
-      const response = await fetch(`${gatewayUrl}/portalflow/health`);
+      const response = await request(`${gatewayUrl}/portalflow/health`);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       setStatus({ type: 'success', text: `Passerelle détectée : ${data.name || 'PortalFlow Gateway'} · API v${data.apiVersion || '1'}` });
-    } catch {
-      setStatus({ type: 'error', text: 'Passerelle introuvable. Vérifiez le Wi-Fi, l’adresse IP et l’API installée sur OpenWrt/Linux.' });
+    } catch (error) {
+      setStatus({ type: 'error', text: explainError(error, gatewayUrl) });
     } finally {
       setBusy(false);
     }
@@ -48,23 +113,23 @@ export default function App() {
     setBusy(true);
     setStatus({ type: 'working', text: 'Envoi de la configuration à la passerelle…' });
     try {
-      const response = await fetch(`${gatewayUrl}/portalflow/config`, {
+      const response = await request(`${gatewayUrl}/portalflow/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ redirectUrl: target.trim() })
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       setStatus({ type: 'success', text: 'Configuration envoyée. Les nouveaux clients passeront par le portail.' });
-    } catch {
-      setStatus({ type: 'error', text: 'Configuration non envoyée. L’API /portalflow/config doit être installée et authentifiée sur votre gateway.' });
+    } catch (error) {
+      setStatus({ type: 'error', text: `Configuration non envoyée. ${explainError(error, gatewayUrl)}` });
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar barStyle="light-content" />
+    <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
+      <StatusBar barStyle="light-content" backgroundColor="#08101d" />
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <View style={styles.topline}>
           <Text style={styles.brand}>Portal<Text style={styles.brandAccent}>Flow</Text></Text>
@@ -86,7 +151,8 @@ export default function App() {
           <Text style={styles.sectionLabel}>01 / PASSERELLE</Text>
           <Text style={styles.heading}>Adresse du gateway</Text>
           <Text style={styles.help}>API locale PortalFlow installée sur OpenWrt ou Raspberry Pi.</Text>
-          <TextInput value={gateway} onChangeText={setGateway} autoCapitalize="none" autoCorrect={false} keyboardType="url" style={styles.input} placeholder="http://192.168.50.1" placeholderTextColor="#617593" />
+          <TextInput value={gateway} onChangeText={setGateway} autoCapitalize="none" autoCorrect={false} keyboardType="url" style={styles.input} placeholder="http://192.168.50.1:8787" placeholderTextColor="#617593" />
+          <Pressable style={[styles.ghostButton, busy && styles.disabled]} onPress={detectGateway} disabled={busy}><Text style={styles.secondaryText}>Détecter depuis le Wi-Fi</Text><Text style={styles.arrow}>⌁</Text></Pressable>
           <Pressable style={[styles.secondaryButton, busy && styles.disabled]} onPress={testGateway} disabled={busy}><Text style={styles.secondaryText}>Tester la passerelle</Text><Text style={styles.arrow}>→</Text></Pressable>
         </View>
 
@@ -100,7 +166,7 @@ export default function App() {
 
         <View style={[styles.statusBox, styles[`status_${status.type}`]]}><View style={styles.statusDot} /><Text style={styles.statusText}>{status.text}</Text></View>
 
-        <Pressable style={styles.wifiButton} onPress={() => Linking.openSettings()}><Text style={styles.wifiIcon}>⌁</Text><View style={styles.wifiCopy}><Text style={styles.wifiTitle}>Ouvrir les réglages réseau</Text><Text style={styles.wifiHelp}>Nécessaire lorsque Android demande une autorisation Wi-Fi.</Text></View><Text style={styles.arrow}>↗</Text></Pressable>
+        <Pressable style={styles.wifiButton} onPress={openWifiSettings}><Text style={styles.wifiIcon}>⌁</Text><View style={styles.wifiCopy}><Text style={styles.wifiTitle}>Ouvrir les réglages Wi-Fi</Text><Text style={styles.wifiHelp}>Rejoignez le Wi-Fi de votre passerelle, puis revenez dans l’application.</Text></View><Text style={styles.arrow}>↗</Text></Pressable>
 
         <View style={styles.steps}><Text style={styles.sectionLabel}>FLUX SÉCURISÉ</Text><Text style={styles.step}>1  Rejoindre le SSID invité</Text><Text style={styles.step}>2  Tester l’API de la passerelle</Text><Text style={styles.step}>3  Envoyer le lien de redirection</Text><Text style={styles.step}>4  Valider l’accès dans OpenNDS</Text></View>
       </ScrollView>
@@ -133,6 +199,7 @@ const styles = StyleSheet.create({
   primaryArrow: { color: '#07151d', fontSize: 20 },
   secondaryButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#203554', borderRadius: 9, paddingVertical: 14, paddingHorizontal: 15 },
   secondaryText: { color: '#edf3ff', fontWeight: '700', fontSize: 13 },
+  ghostButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderColor: '#365178', borderRadius: 9, paddingVertical: 14, paddingHorizontal: 15, marginBottom: 10 },
   arrow: { color: '#70e6d1', fontSize: 19 },
   disabled: { opacity: .55 },
   statusBox: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, padding: 13, borderRadius: 10, borderWidth: 1, marginBottom: 14 },

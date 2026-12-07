@@ -54,3 +54,7 @@ Le fichier `app.json` autorise les appels HTTP vers une adresse locale de gatewa
 2. Onglet **Actions** : le workflow « Build APK » se lance automatiquement (≈10–15 min).
 3. Onglet **Releases** : téléchargez `PortalFlow.apk` depuis la release « PortalFlow (dernier build) ».
 4. Sur le téléphone Android : ouvrez le fichier, autorisez « Installer des applications inconnues » si demandé, puis installez.
+
+## Service côté passerelle
+
+L'application ne fonctionne que si `gateway/portalflow_gateway.py` tourne sur votre passerelle : voir `gateway/README.md`.

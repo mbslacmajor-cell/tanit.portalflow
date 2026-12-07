@@ -2,14 +2,13 @@
   "expo": {
     "name": "PortalFlow",
     "slug": "portalflow",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "scheme": "portalflow",
     "android": {
       "package": "com.portalflow.gateway",
-      "versionCode": 1,
-      "usesCleartextTraffic": true,
+      "versionCode": 2,
       "permissions": [
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.ACCESS_WIFI_STATE",
@@ -20,7 +19,15 @@
       "gatewayApiVersion": "1"
     },
     "plugins": [
-      "expo-status-bar"
+      "expo-status-bar",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
     ]
   }
 }
