@@ -1,10 +1,67 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { WebView } from 'react-native-webview';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Network from 'expo-network';
 
 const DEFAULT_GATEWAY = 'http://192.168.50.1:8787';
 const TIMEOUT_MS = 8000;
+
+const COMMON_GATEWAYS = ['192.168.1.1', '192.168.0.1', '192.168.0.254', '192.168.1.254', '192.168.8.1', '192.168.100.1', '192.168.88.1', '192.168.50.1', '192.168.2.1', '192.168.10.1', '10.0.0.1', '10.0.1.1', '172.16.0.1'];
+
+const BRANDS = [
+  ['OpenWrt', /openwrt|luci/i],
+  ['MikroTik', /mikrotik|routeros/i],
+  ['Ubiquiti UniFi', /ubiquiti|unifi/i],
+  ['TP-Link', /tp-?link|tplink|archer/i],
+  ['Huawei', /huawei|hilink/i],
+  ['ZTE', /\bzte\b/i],
+  ['ASUS', /asus/i],
+  ['Tenda', /tenda/i],
+  ['Mercusys', /mercusys/i],
+  ['D-Link', /d-?link/i],
+  ['Netgear', /netgear/i],
+  ['Xiaomi', /xiaomi|miwifi/i],
+  ['Linksys', /linksys/i],
+  ['Livebox', /livebox/i],
+  ['Freebox', /freebox/i]
+];
+
+const PORTAL_CAPABLE = ['OpenWrt', 'MikroTik', 'Ubiquiti UniFi'];
+
+function detectBrand(text) {
+  const found = BRANDS.find(([, re]) => re.test(text));
+  return found ? found[0] : null;
+}
+
+async function probeDevice(ip) {
+  const result = { ip, portalflow: false, brand: null, title: null, reachable: false };
+  const [pf, web] = await Promise.allSettled([
+    request(`http://${ip}:8787/portalflow/health`, {}, 2200),
+    request(`http://${ip}/`, {}, 2200)
+  ]);
+  if (pf.status === 'fulfilled' && pf.value.ok) {
+    try {
+      const data = await pf.value.json();
+      if (data && data.apiVersion) {
+        result.portalflow = true;
+        result.reachable = true;
+      }
+    } catch {}
+  }
+  if (web.status === 'fulfilled') {
+    result.reachable = true;
+    try {
+      const server = web.value.headers.get('server') || '';
+      const body = (await web.value.text()).slice(0, 6000);
+      const title = /<title[^>]*>([^<]{1,80})<\/title>/i.exec(body);
+      result.title = title ? title[1].trim() : null;
+      result.brand = detectBrand(`${server} ${result.title || ''} ${body}`);
+    } catch {}
+  }
+  return result;
+}
+
 const DEFAULT_TARGET = 'https://www.facebook.com/';
 
 function normalizeGateway(value) {
@@ -21,9 +78,9 @@ function validateTarget(value) {
   }
 }
 
-async function request(url, options = {}) {
+async function request(url, options = {}, timeout = TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
@@ -54,27 +111,51 @@ function Main() {
   const [target, setTarget] = useState(DEFAULT_TARGET);
   const [status, setStatus] = useState({ type: 'idle', text: 'Prêt à tester votre passerelle.' });
   const [busy, setBusy] = useState(false);
+  const [devices, setDevices] = useState([]);
+  const [scanning, setScanning] = useState(false);
+  const [adminUrl, setAdminUrl] = useState(null);
   const gatewayUrl = useMemo(() => normalizeGateway(gateway), [gateway]);
 
-  async function detectGateway() {
-    setBusy(true);
-    setStatus({ type: 'working', text: 'Lecture du réseau Wi-Fi…' });
+  async function scanNetwork() {
+    setScanning(true);
+    setDevices([]);
+    setStatus({ type: 'working', text: 'Recherche de votre modem sur le réseau Wi-Fi…' });
     try {
       const state = await Network.getNetworkStateAsync();
       if (state.type !== Network.NetworkStateType.WIFI || !state.isConnected) {
-        setStatus({ type: 'error', text: 'Le téléphone n’est pas connecté à un Wi-Fi. Touchez « Ouvrir les réglages Wi-Fi », rejoignez le réseau de votre passerelle, puis revenez ici.' });
+        setStatus({ type: 'error', text: 'Le téléphone n’est pas connecté à un Wi-Fi. Touchez « Ouvrir les réglages Wi-Fi », rejoignez le réseau du modem, puis relancez la recherche.' });
         return;
       }
+      const candidates = [];
       const ip = await Network.getIpAddressAsync();
       const match = /^(\d+)\.(\d+)\.(\d+)\.\d+$/.exec(ip || '');
-      if (!match) throw new Error('IP illisible');
-      const guess = `http://${match[1]}.${match[2]}.${match[3]}.1:8787`;
-      setGateway(guess);
-      setStatus({ type: 'success', text: `Wi-Fi détecté (IP du téléphone : ${ip}). Adresse probable de la passerelle : ${guess}. Touchez « Tester la passerelle ».` });
+      if (match) {
+        candidates.push(`${match[1]}.${match[2]}.${match[3]}.1`, `${match[1]}.${match[2]}.${match[3]}.254`);
+      }
+      COMMON_GATEWAYS.forEach((g) => candidates.push(g));
+      const unique = [...new Set(candidates)];
+      const results = (await Promise.all(unique.map(probeDevice))).filter((d) => d.reachable);
+      setDevices(results);
+      if (results.length === 0) {
+        setStatus({ type: 'error', text: 'Aucun modem trouvé. Vérifiez que le Wi-Fi du modem est bien connecté (coupez les données mobiles), ou saisissez son adresse à la main.' });
+      } else {
+        setStatus({ type: 'success', text: `${results.length} appareil(s) trouvé(s). Touchez celui de votre modem pour le sélectionner.` });
+      }
     } catch {
-      setStatus({ type: 'error', text: 'Impossible de lire l’état du Wi-Fi. Saisissez l’adresse de la passerelle à la main.' });
+      setStatus({ type: 'error', text: 'Recherche impossible. Saisissez l’adresse du modem à la main.' });
     } finally {
-      setBusy(false);
+      setScanning(false);
+    }
+  }
+
+  function pickDevice(device) {
+    setGateway(device.portalflow ? `http://${device.ip}:8787` : `http://${device.ip}`);
+    if (device.portalflow) {
+      setStatus({ type: 'success', text: `Service PortalFlow détecté sur ${device.ip}. Saisissez le lien du portail, puis « Appliquer à la passerelle ».` });
+    } else if (device.brand && PORTAL_CAPABLE.includes(device.brand)) {
+      setStatus({ type: 'working', text: `${device.brand} détecté sur ${device.ip}. Ce modem gère les portails captifs : ouvrez son interface pour activer le portail, ou installez le service PortalFlow.` });
+    } else {
+      setStatus({ type: 'working', text: `Modem détecté sur ${device.ip}${device.brand ? ` (${device.brand})` : ''}. Il n’a pas de portail captif intégré : ouvrez son interface pour le régler, ou installez le service PortalFlow sur un Raspberry Pi / PC du réseau.` });
     }
   }
 
@@ -121,7 +202,7 @@ function Main() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       setStatus({ type: 'success', text: 'Configuration envoyée. Les nouveaux clients passeront par le portail.' });
     } catch (error) {
-      setStatus({ type: 'error', text: `Configuration non envoyée. ${explainError(error, gatewayUrl)}` });
+      setStatus({ type: 'error', text: `Configuration non envoyée. ${explainError(error, gatewayUrl)} Si votre modem n’a pas le service PortalFlow, utilisez « Interface ↗ » pour le régler directement.` });
     } finally {
       setBusy(false);
     }
@@ -152,7 +233,21 @@ function Main() {
           <Text style={styles.heading}>Adresse du gateway</Text>
           <Text style={styles.help}>API locale PortalFlow installée sur OpenWrt ou Raspberry Pi.</Text>
           <TextInput value={gateway} onChangeText={setGateway} autoCapitalize="none" autoCorrect={false} keyboardType="url" style={styles.input} placeholder="http://192.168.50.1:8787" placeholderTextColor="#617593" />
-          <Pressable style={[styles.ghostButton, busy && styles.disabled]} onPress={detectGateway} disabled={busy}><Text style={styles.secondaryText}>Détecter depuis le Wi-Fi</Text><Text style={styles.arrow}>⌁</Text></Pressable>
+          <Pressable style={[styles.ghostButton, (busy || scanning) && styles.disabled]} onPress={scanNetwork} disabled={busy || scanning}>
+            <Text style={styles.secondaryText}>{scanning ? 'Recherche en cours…' : 'Rechercher mon modem'}</Text>
+            {scanning ? <ActivityIndicator color="#70e6d1" /> : <Text style={styles.arrow}>⌁</Text>}
+          </Pressable>
+          {devices.map((d) => (
+            <View key={d.ip} style={styles.device}>
+              <Pressable style={styles.deviceMain} onPress={() => pickDevice(d)}>
+                <Text style={styles.deviceIp}>{d.ip}{d.portalflow ? '  ✓ PortalFlow' : ''}</Text>
+                <Text style={styles.deviceMeta}>{d.brand || d.title || 'Appareil réseau'}</Text>
+              </Pressable>
+              <Pressable style={styles.deviceOpen} onPress={() => setAdminUrl(`http://${d.ip}`)}>
+                <Text style={styles.deviceOpenText}>Interface ↗</Text>
+              </Pressable>
+            </View>
+          ))}
           <Pressable style={[styles.secondaryButton, busy && styles.disabled]} onPress={testGateway} disabled={busy}><Text style={styles.secondaryText}>Tester la passerelle</Text><Text style={styles.arrow}>→</Text></Pressable>
         </View>
 
@@ -170,6 +265,15 @@ function Main() {
 
         <View style={styles.steps}><Text style={styles.sectionLabel}>FLUX SÉCURISÉ</Text><Text style={styles.step}>1  Rejoindre le SSID invité</Text><Text style={styles.step}>2  Tester l’API de la passerelle</Text><Text style={styles.step}>3  Envoyer le lien de redirection</Text><Text style={styles.step}>4  Valider l’accès dans OpenNDS</Text></View>
       </ScrollView>
+      <Modal visible={!!adminUrl} animationType="slide" onRequestClose={() => setAdminUrl(null)}>
+        <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+          <View style={styles.modalBar}>
+            <Text style={styles.modalTitle} numberOfLines={1}>{adminUrl}</Text>
+            <Pressable onPress={() => setAdminUrl(null)}><Text style={styles.modalClose}>Fermer ✕</Text></Pressable>
+          </View>
+          {adminUrl ? <WebView source={{ uri: adminUrl }} style={{ flex: 1 }} startInLoadingState javaScriptEnabled domStorageEnabled mixedContentMode="always" /> : null}
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -202,6 +306,15 @@ const styles = StyleSheet.create({
   ghostButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderColor: '#365178', borderRadius: 9, paddingVertical: 14, paddingHorizontal: 15, marginBottom: 10 },
   arrow: { color: '#70e6d1', fontSize: 19 },
   disabled: { opacity: .55 },
+  device: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#0a1527', borderWidth: 1, borderColor: '#365178', borderRadius: 9, marginBottom: 10 },
+  deviceMain: { flex: 1, padding: 13 },
+  deviceIp: { color: '#edf3ff', fontWeight: '700', fontSize: 14 },
+  deviceMeta: { color: '#7e93b0', fontSize: 11, marginTop: 3 },
+  deviceOpen: { paddingHorizontal: 13, paddingVertical: 13 },
+  deviceOpenText: { color: '#70e6d1', fontWeight: '700', fontSize: 12 },
+  modalBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, borderBottomWidth: 1, borderBottomColor: '#263956', backgroundColor: '#08101d' },
+  modalTitle: { flex: 1, color: '#9caec8', fontSize: 12, marginRight: 12 },
+  modalClose: { color: '#70e6d1', fontWeight: '800', fontSize: 13 },
   statusBox: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, padding: 13, borderRadius: 10, borderWidth: 1, marginBottom: 14 },
   status_idle: { backgroundColor: '#101c2e', borderColor: '#263956' },
   status_working: { backgroundColor: '#222036', borderColor: '#504878' },
