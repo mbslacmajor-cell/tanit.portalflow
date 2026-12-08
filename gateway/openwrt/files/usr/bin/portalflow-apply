@@ -1,0 +1,58 @@
+#!/bin/sh
+# Régénère la page d'accueil Wi-Fi et configure NoDogSplash à partir des réglages.
+. "${PF_ROOT:-}/usr/lib/portalflow/common.sh"
+
+url=$(jsonfilter -i "$SETTINGS" -e '@.redirectUrl' 2>/dev/null)
+name=$(jsonfilter -i "$SETTINGS" -e '@.shopName' 2>/dev/null)
+msg=$(jsonfilter -i "$SETTINGS" -e '@.message' 2>/dev/null)
+[ -n "$url" ] || url="https://www.facebook.com/"
+[ -n "$name" ] || name="Wi-Fi invité"
+[ -n "$msg" ] || msg="Bienvenue ! Touchez le bouton pour vous connecter à Internet."
+
+h_name=$(html_escape "$name")
+h_msg=$(html_escape "$msg")
+gw_name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-40)
+[ -n "$gw_name" ] || gw_name="WiFi"
+
+mkdir -p "$(dirname "$SPLASH")"
+cat > "$SPLASH.tmp" <<HTML
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$h_name</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#08101d;color:#edf3ff;font-family:-apple-system,Roboto,Helvetica,Arial,sans-serif}
+.card{width:100%;max-width:420px;margin:20px;padding:34px 26px;background:#101c2e;border:1px solid #263956;border-radius:18px;text-align:center}
+.wifi{font-size:42px;color:#70e6d1}
+h1{font-size:28px;line-height:1.2;margin:14px 0 10px}
+p{color:#9caec8;font-size:16px;line-height:1.5;margin:0 0 28px}
+a.btn{display:block;background:#70e6d1;color:#07151d;text-decoration:none;font-weight:800;font-size:17px;padding:16px;border-radius:12px}
+small{display:block;margin-top:18px;color:#617593;font-size:12px}
+</style>
+</head>
+<body>
+<div class="card">
+<div class="wifi">&#8767;</div>
+<h1>$h_name</h1>
+<p>$h_msg</p>
+<a class="btn" href="\$authtarget">Se connecter à Internet</a>
+<small>En vous connectant, vous accédez à notre page.</small>
+</div>
+</body>
+</html>
+HTML
+mv "$SPLASH.tmp" "$SPLASH"
+
+changed=0
+cur_url=$(uci -q get 'nodogsplash.@nodogsplash[0].redirecturl')
+cur_name=$(uci -q get 'nodogsplash.@nodogsplash[0].gatewayname')
+if [ "$cur_url" != "$url" ]; then uci set "nodogsplash.@nodogsplash[0].redirecturl=$url"; changed=1; fi
+if [ "$cur_name" != "$gw_name" ]; then uci set "nodogsplash.@nodogsplash[0].gatewayname=$gw_name"; changed=1; fi
+if [ "$changed" = 1 ]; then
+  uci commit nodogsplash
+  "$PF_ROOT/etc/init.d/nodogsplash" restart
+fi
+exit 0

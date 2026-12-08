@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Modal, Platform, Pressable, ScrollView, Share, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Network from 'expo-network';
 
 const DEFAULT_GATEWAY = 'http://192.168.50.1:8787';
 const TIMEOUT_MS = 8000;
+const INSTALL_CMD = 'wget -qO- https://raw.githubusercontent.com/mbslacmajor-cell/tanit.portalflow/main/gateway/openwrt/install.sh | sh';
 
 const COMMON_GATEWAYS = ['192.168.1.1', '192.168.0.1', '192.168.0.254', '192.168.1.254', '192.168.8.1', '192.168.100.1', '192.168.88.1', '192.168.50.1', '192.168.2.1', '192.168.10.1', '10.0.0.1', '10.0.1.1', '172.16.0.1'];
 
@@ -92,6 +93,9 @@ function explainError(error, gatewayUrl) {
   if (error && error.name === 'AbortError') {
     return `Aucune réponse de ${gatewayUrl} après ${TIMEOUT_MS / 1000} s. Le téléphone est-il connecté au Wi-Fi de la passerelle ? (les données mobiles peuvent bloquer l’accès : désactivez-les un instant)`;
   }
+  if (error && error.message === 'HTTP 401') {
+    return 'Code administrateur incorrect. Il s’affiche à la fin de l’installation sur le routeur (ou : cat /etc/portalflow/key).';
+  }
   if (error && /^HTTP/.test(error.message || '')) {
     return `La passerelle répond mais pas avec l’API PortalFlow (${error.message}). Vérifiez le port et que le service PortalFlow est démarré.`;
   }
@@ -114,6 +118,10 @@ function Main() {
   const [devices, setDevices] = useState([]);
   const [scanning, setScanning] = useState(false);
   const [adminUrl, setAdminUrl] = useState(null);
+  const [scanned, setScanned] = useState(false);
+  const [adminKey, setAdminKey] = useState('');
+  const [shopName, setShopName] = useState('');
+  const [message, setMessage] = useState('');
   const gatewayUrl = useMemo(() => normalizeGateway(gateway), [gateway]);
 
   async function scanNetwork() {
@@ -136,6 +144,7 @@ function Main() {
       const unique = [...new Set(candidates)];
       const results = (await Promise.all(unique.map(probeDevice))).filter((d) => d.reachable);
       setDevices(results);
+      setScanned(true);
       if (results.length === 0) {
         setStatus({ type: 'error', text: 'Aucun modem trouvé. Vérifiez que le Wi-Fi du modem est bien connecté (coupez les données mobiles), ou saisissez son adresse à la main.' });
       } else {
@@ -153,10 +162,14 @@ function Main() {
     if (device.portalflow) {
       setStatus({ type: 'success', text: `Service PortalFlow détecté sur ${device.ip}. Saisissez le lien du portail, puis « Appliquer à la passerelle ».` });
     } else if (device.brand && PORTAL_CAPABLE.includes(device.brand)) {
-      setStatus({ type: 'working', text: `${device.brand} détecté sur ${device.ip}. Ce modem gère les portails captifs : ouvrez son interface pour activer le portail, ou installez le service PortalFlow.` });
+      setStatus({ type: 'working', text: `${device.brand} détecté sur ${device.ip}. Ce système gère les portails captifs : ouvrez son interface pour l’activer.` });
     } else {
-      setStatus({ type: 'working', text: `Modem détecté sur ${device.ip}${device.brand ? ` (${device.brand})` : ''}. Il n’a pas de portail captif intégré : ouvrez son interface pour le régler, ou installez le service PortalFlow sur un Raspberry Pi / PC du réseau.` });
+      setStatus({ type: 'working', text: `Modem détecté sur ${device.ip}${device.brand ? ` (${device.brand})` : ''}. Seul, il ne peut pas afficher votre page aux clients : suivez le guide « Installer le portail » plus bas pour ajouter un routeur OpenWrt à la boutique.` });
     }
+  }
+
+  function shareInstall() {
+    Share.share({ message: INSTALL_CMD });
   }
 
   async function openWifiSettings() {
@@ -178,7 +191,16 @@ function Main() {
       const response = await request(`${gatewayUrl}/portalflow/health`);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
-      setStatus({ type: 'success', text: `Passerelle détectée : ${data.name || 'PortalFlow Gateway'} · API v${data.apiVersion || '1'}` });
+      try {
+        const cfgResponse = await request(`${gatewayUrl}/portalflow/config`);
+        if (cfgResponse.ok) {
+          const cfg = await cfgResponse.json();
+          if (cfg.redirectUrl) setTarget(cfg.redirectUrl);
+          if (cfg.shopName) setShopName(cfg.shopName);
+          if (cfg.message) setMessage(cfg.message);
+        }
+      } catch {}
+      setStatus({ type: 'success', text: `Routeur détecté : ${data.name || 'PortalFlow Gateway'}${data.portal === 'running' ? ' · portail actif' : ''}. Saisissez le code administrateur, puis appliquez.` });
     } catch (error) {
       setStatus({ type: 'error', text: explainError(error, gatewayUrl) });
     } finally {
@@ -196,11 +218,11 @@ function Main() {
     try {
       const response = await request(`${gatewayUrl}/portalflow/config`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ redirectUrl: target.trim() })
+        headers: { 'Content-Type': 'application/json', 'X-PortalFlow-Key': adminKey.trim() },
+        body: JSON.stringify({ redirectUrl: target.trim(), shopName: shopName.trim(), message: message.trim() })
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setStatus({ type: 'success', text: 'Configuration envoyée. Les nouveaux clients passeront par le portail.' });
+      setStatus({ type: 'success', text: 'Portail mis à jour. Les clients qui se connectent à votre Wi-Fi verront votre page, puis seront dirigés vers votre lien (quelques secondes pour appliquer).' });
     } catch (error) {
       setStatus({ type: 'error', text: `Configuration non envoyée. ${explainError(error, gatewayUrl)} Si votre modem n’a pas le service PortalFlow, utilisez « Interface ↗ » pour le régler directement.` });
     } finally {
@@ -219,8 +241,8 @@ function Main() {
 
         <View style={styles.hero}>
           <Text style={styles.kicker}>PORTAIL CAPTIF</Text>
-          <Text style={styles.title}>Votre gateway, maîtrisé.</Text>
-          <Text style={styles.subtitle}>Connectez l’application à une passerelle que vous contrôlez, puis appliquez une destination pour le portail Wi-Fi.</Text>
+          <Text style={styles.title}>Votre Wi-Fi, votre vitrine.</Text>
+          <Text style={styles.subtitle}>Vos clients se connectent au Wi-Fi de la boutique et arrivent sur votre page Facebook ou votre site.</Text>
         </View>
 
         <View style={styles.warning}>
@@ -230,8 +252,8 @@ function Main() {
 
         <View style={styles.card}>
           <Text style={styles.sectionLabel}>01 / PASSERELLE</Text>
-          <Text style={styles.heading}>Adresse du gateway</Text>
-          <Text style={styles.help}>API locale PortalFlow installée sur OpenWrt ou Raspberry Pi.</Text>
+          <Text style={styles.heading}>Routeur de la boutique</Text>
+          <Text style={styles.help}>Routeur OpenWrt de la boutique avec PortalFlow installé.</Text>
           <TextInput value={gateway} onChangeText={setGateway} autoCapitalize="none" autoCorrect={false} keyboardType="url" style={styles.input} placeholder="http://192.168.50.1:8787" placeholderTextColor="#617593" />
           <Pressable style={[styles.ghostButton, (busy || scanning) && styles.disabled]} onPress={scanNetwork} disabled={busy || scanning}>
             <Text style={styles.secondaryText}>{scanning ? 'Recherche en cours…' : 'Rechercher mon modem'}</Text>
@@ -248,22 +270,39 @@ function Main() {
               </Pressable>
             </View>
           ))}
+          <TextInput value={adminKey} onChangeText={setAdminKey} autoCapitalize="none" autoCorrect={false} secureTextEntry style={styles.input} placeholder="Code administrateur (affiché à l’installation)" placeholderTextColor="#617593" />
           <Pressable style={[styles.secondaryButton, busy && styles.disabled]} onPress={testGateway} disabled={busy}><Text style={styles.secondaryText}>Tester la passerelle</Text><Text style={styles.arrow}>→</Text></Pressable>
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionLabel}>02 / DESTINATION</Text>
-          <Text style={styles.heading}>Lien du portail</Text>
-          <Text style={styles.help}>La page sera proposée avant la validation OpenNDS.</Text>
-          <TextInput value={target} onChangeText={setTarget} autoCapitalize="none" autoCorrect={false} keyboardType="url" style={styles.input} placeholder="https://www.facebook.com/votre-page" placeholderTextColor="#617593" />
-          <Pressable style={[styles.primaryButton, busy && styles.disabled]} onPress={applyConfiguration} disabled={busy}><Text style={styles.primaryText}>{busy ? 'Traitement…' : 'Appliquer à la passerelle'}</Text><Text style={styles.primaryArrow}>→</Text></Pressable>
+          <Text style={styles.sectionLabel}>02 / VOTRE BOUTIQUE</Text>
+          <Text style={styles.heading}>Page d’accueil Wi-Fi</Text>
+          <Text style={styles.help}>Vos clients voient d’abord cette page, touchent « Se connecter », puis arrivent sur votre lien.</Text>
+          <TextInput value={shopName} onChangeText={setShopName} maxLength={60} style={styles.input} placeholder="Nom de la boutique" placeholderTextColor="#617593" />
+          <TextInput value={message} onChangeText={setMessage} maxLength={200} multiline style={[styles.input, styles.multiline]} placeholder="Message d’accueil (ex. Bienvenue ! Wi-Fi offert)" placeholderTextColor="#617593" />
+          <TextInput value={target} onChangeText={setTarget} autoCapitalize="none" autoCorrect={false} keyboardType="url" style={styles.input} placeholder="Lien Facebook ou site web" placeholderTextColor="#617593" />
+          <Pressable style={[styles.primaryButton, busy && styles.disabled]} onPress={applyConfiguration} disabled={busy}><Text style={styles.primaryText}>{busy ? 'Traitement…' : 'Appliquer à la boutique'}</Text><Text style={styles.primaryArrow}>→</Text></Pressable>
         </View>
 
         <View style={[styles.statusBox, styles[`status_${status.type}`]]}><View style={styles.statusDot} /><Text style={styles.statusText}>{status.text}</Text></View>
 
+        {scanned && !devices.some((d) => d.portalflow) ? (
+          <View style={styles.card}>
+            <Text style={styles.sectionLabel}>INSTALLER LE PORTAIL</Text>
+            <Text style={styles.heading}>Une seule fois, sur le routeur</Text>
+            <Text style={styles.help}>Pour afficher votre page à chaque client, la boutique a besoin d’un routeur OpenWrt branché derrière votre modem actuel (le Wi-Fi de la boutique sera celui de ce routeur).</Text>
+            <Text style={styles.step}>1  Branchez le routeur OpenWrt au modem (câble)</Text>
+            <Text style={styles.step}>2  Connectez-vous-y en SSH (ssh root@192.168.1.1)</Text>
+            <Text style={styles.step}>3  Collez la commande d’installation ci-dessous</Text>
+            <Text style={styles.step}>4  Notez le code administrateur affiché</Text>
+            <Text style={styles.step}>5  Revenez ici : « Rechercher mon modem »</Text>
+            <Pressable style={[styles.ghostButton, { marginTop: 12 }]} onPress={shareInstall}><Text style={styles.secondaryText}>Envoyer la commande (copier / partager)</Text><Text style={styles.arrow}>↗</Text></Pressable>
+          </View>
+        ) : null}
+
         <Pressable style={styles.wifiButton} onPress={openWifiSettings}><Text style={styles.wifiIcon}>⌁</Text><View style={styles.wifiCopy}><Text style={styles.wifiTitle}>Ouvrir les réglages Wi-Fi</Text><Text style={styles.wifiHelp}>Rejoignez le Wi-Fi de votre passerelle, puis revenez dans l’application.</Text></View><Text style={styles.arrow}>↗</Text></Pressable>
 
-        <View style={styles.steps}><Text style={styles.sectionLabel}>FLUX SÉCURISÉ</Text><Text style={styles.step}>1  Rejoindre le SSID invité</Text><Text style={styles.step}>2  Tester l’API de la passerelle</Text><Text style={styles.step}>3  Envoyer le lien de redirection</Text><Text style={styles.step}>4  Valider l’accès dans OpenNDS</Text></View>
+        <View style={styles.steps}><Text style={styles.sectionLabel}>CE QUE VOIT LE CLIENT</Text><Text style={styles.step}>1  Le client rejoint le Wi-Fi de la boutique</Text><Text style={styles.step}>2  Votre page d’accueil s’affiche toute seule</Text><Text style={styles.step}>3  Il touche « Se connecter à Internet »</Text><Text style={styles.step}>4  Il arrive sur votre Facebook ou votre site</Text></View>
       </ScrollView>
       <Modal visible={!!adminUrl} animationType="slide" onRequestClose={() => setAdminUrl(null)}>
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -306,6 +345,7 @@ const styles = StyleSheet.create({
   ghostButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderColor: '#365178', borderRadius: 9, paddingVertical: 14, paddingHorizontal: 15, marginBottom: 10 },
   arrow: { color: '#70e6d1', fontSize: 19 },
   disabled: { opacity: .55 },
+  multiline: { minHeight: 84, textAlignVertical: 'top' },
   device: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#0a1527', borderWidth: 1, borderColor: '#365178', borderRadius: 9, marginBottom: 10 },
   deviceMain: { flex: 1, padding: 13 },
   deviceIp: { color: '#edf3ff', fontWeight: '700', fontSize: 14 },

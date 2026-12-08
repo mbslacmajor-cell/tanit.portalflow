@@ -1,0 +1,37 @@
+#!/bin/sh
+. "${PF_ROOT:-}/usr/lib/portalflow/common.sh"
+
+reply() { printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' "$1" "$2"; }
+
+case "$REQUEST_METHOD" in
+  GET)
+    reply "200 OK" "$(cat "$SETTINGS" 2>/dev/null || echo '{}')"
+    ;;
+  POST)
+    stored_key=$(cat "$KEY_FILE" 2>/dev/null)
+    if [ -z "$stored_key" ] || [ "$HTTP_X_PORTALFLOW_KEY" != "$stored_key" ]; then
+      reply "401 Unauthorized" '{"error":"bad key"}'
+      exit 0
+    fi
+    len="${CONTENT_LENGTH:-0}"
+    case "$len" in ''|*[!0-9]*) len=0 ;; esac
+    [ "$len" -gt 4096 ] && len=4096
+    body=$(head -c "$len")
+    url=$(printf '%s' "$body" | jsonfilter -e '@.redirectUrl' 2>/dev/null | tr -d '\r\n ')
+    name=$(printf '%s' "$body" | jsonfilter -e '@.shopName' 2>/dev/null)
+    msg=$(printf '%s' "$body" | jsonfilter -e '@.message' 2>/dev/null)
+    if ! valid_url "$url"; then
+      reply "400 Bad Request" '{"error":"invalid redirectUrl"}'
+      exit 0
+    fi
+    name=$(clean_text "$name" 60)
+    msg=$(clean_text "$msg" 200)
+    [ -n "$name" ] || name="Wi-Fi invité"
+    save_settings "$url" "$name" "$msg"
+    reply "200 OK" '{"ok":true}'
+    ( sleep 1; "$PF_ROOT/usr/bin/portalflow-apply" ) </dev/null >/dev/null 2>&1 &
+    ;;
+  *)
+    reply "405 Method Not Allowed" '{"error":"method"}'
+    ;;
+esac

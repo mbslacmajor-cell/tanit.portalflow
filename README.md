@@ -59,8 +59,6 @@ Le fichier `app.json` autorise les appels HTTP vers une adresse locale de gatewa
 
 L'application ne fonctionne que si `gateway/portalflow_gateway.py` tourne sur votre passerelle : voir `gateway/README.md`.
 
-## Compatibilité modems / routeurs
+## Compatibilité
 
-L'application fonctionne avec **n'importe quel modem** pour : rechercher le modem sur le Wi-Fi (adresses courantes + passerelle du réseau), reconnaître sa marque et ouvrir son interface d'administration dans l'application.
-
-L'envoi automatique du lien de redirection (« Appliquer à la passerelle ») nécessite le service `gateway/portalflow_gateway.py` sur un appareil du réseau (routeur OpenWrt, Raspberry Pi ou PC Linux). Les modems d'opérateur (box) n'ont en général pas de portail captif intégré : aucune application ne peut l'imposer de l'extérieur. Les systèmes OpenWrt, MikroTik et Ubiquiti UniFi gèrent les portails captifs nativement.
+L'application trouve et identifie n'importe quel modem, et ouvre son interface d'administration. Pour afficher votre page aux clients du Wi-Fi, installez le portail PortalFlow sur un routeur OpenWrt : voir `gateway/README.md`.

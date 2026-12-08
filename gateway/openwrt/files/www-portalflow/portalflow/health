@@ -1,0 +1,4 @@
+#!/bin/sh
+printf 'Status: 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+if pidof nodogsplash >/dev/null 2>&1; then portal=running; else portal=stopped; fi
+printf '{"name":"PortalFlow Gateway (OpenWrt)","apiVersion":"1","portal":"%s"}\n' "$portal"

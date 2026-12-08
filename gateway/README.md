@@ -1,37 +1,35 @@
-# Service PortalFlow pour la passerelle
+# Portail Wi-Fi de boutique — installation sur le routeur
 
-L'application Android a besoin de ce petit service sur votre routeur / Raspberry Pi / PC Linux.
+But : un client qui rejoint le Wi-Fi de la boutique voit **votre page d'accueil**, touche « Se connecter à Internet », puis arrive sur **votre page Facebook ou votre site**.
 
-## Installation (Raspberry Pi, Linux, OpenWrt avec python3)
+## Ce qu'il faut
+- Un routeur compatible **OpenWrt** (GL.iNet, TP-Link, Xiaomi, etc. — liste sur openwrt.org/toh), branché par câble sur votre modem actuel. Le Wi-Fi de la boutique devient celui de ce routeur.
+- Un téléphone Android avec l'application PortalFlow.
 
-OpenWrt : `opkg update && opkg install python3-light`
+## Installation (une seule fois)
+1. Connectez-vous au routeur en SSH : `ssh root@192.168.1.1`
+2. Collez la commande :
 
 ```
-scp portalflow_gateway.py root@192.168.50.1:/root/
-ssh root@192.168.50.1
-python3 /root/portalflow_gateway.py 8787
+wget -qO- https://raw.githubusercontent.com/mbslacmajor-cell/tanit.portalflow/main/gateway/openwrt/install.sh | sh
 ```
 
-Le service écoute sur le port **8787** (le port 80 est souvent pris par l'interface du routeur).
+   Si `wget` refuse HTTPS : `opkg update && opkg install ca-bundle libustream-mbedtls`, puis relancez. Autre solution : copiez `gateway/openwrt/install.sh` depuis un PC avec `scp -O install.sh root@192.168.1.1:/tmp/` puis `sh /tmp/install.sh`.
+3. À la fin, le script affiche l'adresse du routeur et le **code administrateur** (à retrouver plus tard avec `cat /etc/portalflow/key`).
 
-## Dans l'application
-
-1. Rejoignez le Wi-Fi de la passerelle.
-2. Adresse : `http://192.168.50.1:8787` (ou « Détecter depuis le Wi-Fi »).
-3. « Tester la passerelle » doit afficher « Passerelle détectée ».
-4. Saisissez le lien du portail, puis « Appliquer à la passerelle ».
-
-L'URL enregistrée est servie par `http://IP_DE_LA_PASSERELLE:8787/portalflow/go` (redirection 302) :
-utilisez cette adresse comme destination dans votre portail captif.
-
-## Démarrage automatique
-
-Linux (systemd) : créez `/etc/systemd/system/portalflow.service` avec
-`ExecStart=/usr/bin/python3 /opt/portalflow/portalflow_gateway.py 8787`, puis `systemctl enable --now portalflow`.
-
-OpenWrt : ajoutez `python3 /root/portalflow_gateway.py 8787 &` dans System → Startup → Local Startup.
+## Utilisation avec l'application
+1. Connectez le téléphone au Wi-Fi de la boutique, coupez les données mobiles.
+2. « Rechercher mon modem » → choisissez l'appareil marqué « ✓ PortalFlow ».
+3. Saisissez le code administrateur, touchez « Tester la passerelle ».
+4. Renseignez nom de la boutique, message d'accueil et lien Facebook / site, puis « Appliquer à la boutique ».
 
 ## Sécurité
+- L'API n'écoute que sur le réseau local du routeur (pas depuis Internet).
+- Toute modification exige le code administrateur (16 caractères aléatoires).
+- Le lien est validé (http/https uniquement) et les textes sont nettoyés avant d'être affichés.
 
-Le service refuse tout client qui n'est pas sur une adresse réseau privée (192.168.x.x, 10.x.x.x, 172.16-31.x.x).
-N'ouvrez jamais ce port vers Internet.
+## Tests
+`sh gateway/openwrt/test/run-tests.sh` vérifie la logique des scripts sans routeur. Les tests ne remplacent pas un essai sur le matériel réel.
+
+## Autres matériels
+`gateway/portalflow_gateway.py` est une version de démonstration pour PC / Raspberry Pi (elle ne crée pas de portail captif à elle seule).

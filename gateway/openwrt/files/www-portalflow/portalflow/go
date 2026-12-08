@@ -1,0 +1,4 @@
+#!/bin/sh
+. "${PF_ROOT:-}/usr/lib/portalflow/common.sh"
+url=$(jsonfilter -i "$SETTINGS" -e '@.redirectUrl' 2>/dev/null)
+printf 'Status: 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n' "${url:-https://www.facebook.com/}"
