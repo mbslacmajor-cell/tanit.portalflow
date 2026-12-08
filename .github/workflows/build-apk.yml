@@ -42,6 +42,13 @@ jobs:
       - name: Rename APK
         run: cp android/app/build/outputs/apk/release/app-release.apk PortalFlow.apk
 
+      - name: Verify APK integrity
+        id: apk
+        run: |
+          unzip -tq PortalFlow.apk
+          echo "size=$(stat -c%s PortalFlow.apk)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(sha256sum PortalFlow.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@v4
         with:
           name: PortalFlow-apk
@@ -53,6 +60,10 @@ jobs:
         with:
           tag_name: latest
           name: PortalFlow (dernier build)
+          body: |
+            Taille du fichier : ${{ steps.apk.outputs.size }} octets (si votre téléchargement est plus petit, il est incomplet : supprimez-le et recommencez).
+            SHA-256 : ${{ steps.apk.outputs.sha }}
+            Avant d'installer : désinstallez l'ancienne version de PortalFlow.
           files: PortalFlow.apk
 
       - name: Publish GitHub Release (tag)

@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Modal, Platform, Pressable, ScrollView, Share, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, AppState, Linking, Modal, Platform, Pressable, ScrollView, Share, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Network from 'expo-network';
 
 const DEFAULT_GATEWAY = 'http://192.168.50.1:8787';
 const TIMEOUT_MS = 8000;
+const NOT_WIFI_TEXT = 'Pas de Wi-Fi détecté. Touchez « Ouvrir les réglages Wi-Fi » en haut de l’écran, connectez-vous au réseau de la boutique, puis revenez ici : la recherche démarre toute seule.';
 const INSTALL_CMD = 'wget -qO- https://raw.githubusercontent.com/mbslacmajor-cell/tanit.portalflow/main/gateway/openwrt/install.sh | sh';
 
 const COMMON_GATEWAYS = ['192.168.1.1', '192.168.0.1', '192.168.0.254', '192.168.1.254', '192.168.8.1', '192.168.100.1', '192.168.88.1', '192.168.50.1', '192.168.2.1', '192.168.10.1', '10.0.0.1', '10.0.1.1', '172.16.0.1'];
@@ -124,38 +125,69 @@ function Main() {
   const [message, setMessage] = useState('');
   const gatewayUrl = useMemo(() => normalizeGateway(gateway), [gateway]);
 
-  async function scanNetwork() {
+  const scanRef = useRef(null);
+  const wifiOpenedRef = useRef(false);
+  const scanningRef = useRef(false);
+
+  async function scanNetwork(options = {}) {
+    if (scanningRef.current) return;
+    scanningRef.current = true;
+    const attempts = options.retry ? 4 : 1;
     setScanning(true);
     setDevices([]);
-    setStatus({ type: 'working', text: 'Recherche de votre modem sur le réseau Wi-Fi…' });
+    setStatus({ type: 'working', text: options.auto ? 'Recherche automatique de votre modem sur le Wi-Fi…' : 'Recherche de votre modem sur le réseau Wi-Fi…' });
     try {
-      const state = await Network.getNetworkStateAsync();
-      if (state.type !== Network.NetworkStateType.WIFI || !state.isConnected) {
-        setStatus({ type: 'error', text: 'Le téléphone n’est pas connecté à un Wi-Fi. Touchez « Ouvrir les réglages Wi-Fi », rejoignez le réseau du modem, puis relancez la recherche.' });
+      let results = [];
+      let onWifi = false;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2500));
+        const state = await Network.getNetworkStateAsync();
+        onWifi = state.type === Network.NetworkStateType.WIFI && !!state.isConnected;
+        if (!onWifi) continue;
+        const candidates = [];
+        const ip = await Network.getIpAddressAsync();
+        const match = /^(\d+)\.(\d+)\.(\d+)\.\d+$/.exec(ip || '');
+        if (match) {
+          candidates.push(`${match[1]}.${match[2]}.${match[3]}.1`, `${match[1]}.${match[2]}.${match[3]}.254`);
+        }
+        COMMON_GATEWAYS.forEach((g) => candidates.push(g));
+        const unique = [...new Set(candidates)];
+        results = (await Promise.all(unique.map(probeDevice))).filter((d) => d.reachable);
+        if (results.length > 0) break;
+      }
+      if (!onWifi) {
+        setStatus({ type: options.auto ? 'working' : 'error', text: NOT_WIFI_TEXT });
         return;
       }
-      const candidates = [];
-      const ip = await Network.getIpAddressAsync();
-      const match = /^(\d+)\.(\d+)\.(\d+)\.\d+$/.exec(ip || '');
-      if (match) {
-        candidates.push(`${match[1]}.${match[2]}.${match[3]}.1`, `${match[1]}.${match[2]}.${match[3]}.254`);
-      }
-      COMMON_GATEWAYS.forEach((g) => candidates.push(g));
-      const unique = [...new Set(candidates)];
-      const results = (await Promise.all(unique.map(probeDevice))).filter((d) => d.reachable);
       setDevices(results);
       setScanned(true);
       if (results.length === 0) {
-        setStatus({ type: 'error', text: 'Aucun modem trouvé. Vérifiez que le Wi-Fi du modem est bien connecté (coupez les données mobiles), ou saisissez son adresse à la main.' });
+        setStatus({ type: 'error', text: 'Wi-Fi connecté, mais aucun modem ne répond. Coupez les données mobiles, vérifiez que vous êtes sur le Wi-Fi de la boutique, ou saisissez l’adresse du modem à la main.' });
       } else {
-        setStatus({ type: 'success', text: `${results.length} appareil(s) trouvé(s). Touchez celui de votre modem pour le sélectionner.` });
+        const portalflow = results.find((d) => d.portalflow);
+        if (portalflow) pickDevice(portalflow);
+        else if (results.length === 1) pickDevice(results[0]);
+        else setStatus({ type: 'success', text: `${results.length} appareils trouvés. Touchez celui de votre modem pour le sélectionner.` });
       }
     } catch {
       setStatus({ type: 'error', text: 'Recherche impossible. Saisissez l’adresse du modem à la main.' });
     } finally {
+      scanningRef.current = false;
       setScanning(false);
     }
   }
+  scanRef.current = scanNetwork;
+
+  useEffect(() => {
+    scanRef.current({ auto: true });
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'active' && wifiOpenedRef.current) {
+        wifiOpenedRef.current = false;
+        scanRef.current({ auto: true, retry: true });
+      }
+    });
+    return () => subscription.remove();
+  }, []);
 
   function pickDevice(device) {
     setGateway(device.portalflow ? `http://${device.ip}:8787` : `http://${device.ip}`);
@@ -173,6 +205,7 @@ function Main() {
   }
 
   async function openWifiSettings() {
+    wifiOpenedRef.current = true;
     try {
       if (Platform.OS === 'android') {
         await Linking.sendIntent('android.settings.WIFI_SETTINGS');
@@ -245,17 +278,19 @@ function Main() {
           <Text style={styles.subtitle}>Vos clients se connectent au Wi-Fi de la boutique et arrivent sur votre page Facebook ou votre site.</Text>
         </View>
 
-        <View style={styles.warning}>
-          <Text style={styles.warningMark}>!</Text>
-          <Text style={styles.warningText}><Text style={styles.bold}>Android protège la connexion Wi-Fi.</Text> L’application peut tester et configurer votre gateway après autorisation, mais ne peut pas rejoindre silencieusement n’importe quel Wi-Fi.</Text>
+        <View style={styles.wifiNow}>
+          <Text style={styles.wifiNowStep}>ÉTAPE 1</Text>
+          <Text style={styles.wifiNowTitle}>Connectez ce téléphone au Wi-Fi de votre boutique</Text>
+          <Text style={styles.wifiNowText}>Touchez le bouton, choisissez le Wi-Fi de votre modem ou routeur, puis revenez dans PortalFlow : la recherche du modem démarre toute seule.</Text>
+          <Pressable style={styles.wifiNowButton} onPress={openWifiSettings}><Text style={styles.primaryText}>Ouvrir les réglages Wi-Fi</Text><Text style={styles.primaryArrow}>↗</Text></Pressable>
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionLabel}>01 / PASSERELLE</Text>
+          <Text style={styles.sectionLabel}>ÉTAPE 2 / ROUTEUR</Text>
           <Text style={styles.heading}>Routeur de la boutique</Text>
           <Text style={styles.help}>Routeur OpenWrt de la boutique avec PortalFlow installé.</Text>
           <TextInput value={gateway} onChangeText={setGateway} autoCapitalize="none" autoCorrect={false} keyboardType="url" style={styles.input} placeholder="http://192.168.50.1:8787" placeholderTextColor="#617593" />
-          <Pressable style={[styles.ghostButton, (busy || scanning) && styles.disabled]} onPress={scanNetwork} disabled={busy || scanning}>
+          <Pressable style={[styles.ghostButton, (busy || scanning) && styles.disabled]} onPress={() => scanNetwork({})} disabled={busy || scanning}>
             <Text style={styles.secondaryText}>{scanning ? 'Recherche en cours…' : 'Rechercher mon modem'}</Text>
             {scanning ? <ActivityIndicator color="#70e6d1" /> : <Text style={styles.arrow}>⌁</Text>}
           </Pressable>
@@ -275,7 +310,7 @@ function Main() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionLabel}>02 / VOTRE BOUTIQUE</Text>
+          <Text style={styles.sectionLabel}>ÉTAPE 3 / VOTRE BOUTIQUE</Text>
           <Text style={styles.heading}>Page d’accueil Wi-Fi</Text>
           <Text style={styles.help}>Vos clients voient d’abord cette page, touchent « Se connecter », puis arrivent sur votre lien.</Text>
           <TextInput value={shopName} onChangeText={setShopName} maxLength={60} style={styles.input} placeholder="Nom de la boutique" placeholderTextColor="#617593" />
@@ -300,7 +335,6 @@ function Main() {
           </View>
         ) : null}
 
-        <Pressable style={styles.wifiButton} onPress={openWifiSettings}><Text style={styles.wifiIcon}>⌁</Text><View style={styles.wifiCopy}><Text style={styles.wifiTitle}>Ouvrir les réglages Wi-Fi</Text><Text style={styles.wifiHelp}>Rejoignez le Wi-Fi de votre passerelle, puis revenez dans l’application.</Text></View><Text style={styles.arrow}>↗</Text></Pressable>
 
         <View style={styles.steps}><Text style={styles.sectionLabel}>CE QUE VOIT LE CLIENT</Text><Text style={styles.step}>1  Le client rejoint le Wi-Fi de la boutique</Text><Text style={styles.step}>2  Votre page d’accueil s’affiche toute seule</Text><Text style={styles.step}>3  Il touche « Se connecter à Internet »</Text><Text style={styles.step}>4  Il arrive sur votre Facebook ou votre site</Text></View>
       </ScrollView>
@@ -328,6 +362,11 @@ const styles = StyleSheet.create({
   kicker: { color: '#70e6d1', fontSize: 11, fontWeight: '700', letterSpacing: 2 },
   title: { color: '#edf3ff', fontSize: 40, lineHeight: 45, fontWeight: '800', letterSpacing: -1.5, marginTop: 12 },
   subtitle: { color: '#9caec8', fontSize: 15, lineHeight: 23, marginTop: 16 },
+  wifiNow: { padding: 18, backgroundColor: '#0d2a2b', borderWidth: 1, borderColor: '#1f5c57', borderRadius: 14, marginBottom: 18 },
+  wifiNowStep: { color: '#70e6d1', fontSize: 11, letterSpacing: 2, fontWeight: '800', marginBottom: 6 },
+  wifiNowTitle: { color: '#edf3ff', fontSize: 18, fontWeight: '800', lineHeight: 24, marginBottom: 6 },
+  wifiNowText: { color: '#9caec8', fontSize: 13, lineHeight: 19, marginBottom: 14 },
+  wifiNowButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#70e6d1', borderRadius: 10, paddingVertical: 15, paddingHorizontal: 16 },
   warning: { flexDirection: 'row', gap: 11, padding: 15, backgroundColor: '#302714', borderWidth: 1, borderColor: '#6e5729', borderRadius: 12, marginBottom: 18 },
   warningMark: { color: '#ffd07a', borderWidth: 1, borderColor: '#ffd07a', borderRadius: 11, width: 21, height: 21, textAlign: 'center', lineHeight: 19, fontWeight: '800' },
   warningText: { flex: 1, color: '#d5c49d', fontSize: 12, lineHeight: 18 },

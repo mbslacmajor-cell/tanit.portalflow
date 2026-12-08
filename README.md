@@ -62,3 +62,11 @@ L'application ne fonctionne que si `gateway/portalflow_gateway.py` tourne sur vo
 ## Compatibilité
 
 L'application trouve et identifie n'importe quel modem, et ouvre son interface d'administration. Pour afficher votre page aux clients du Wi-Fi, installez le portail PortalFlow sur un routeur OpenWrt : voir `gateway/README.md`.
+
+## Dépannage : « le package semble ne pas être valide »
+
+Le fichier publié est vérifié à chaque build (intégrité du zip + signature). Si Android refuse l'installation :
+1. Désinstallez l'ancienne version de PortalFlow (Réglages → Applications).
+2. Supprimez le fichier `PortalFlow.apk` déjà téléchargé, puis retéléchargez-le sur un Wi-Fi stable.
+3. Comparez la taille avec celle indiquée dans la page de la release (un fichier plus petit est incomplet).
+4. Ouvrez le fichier depuis l'application « Fichiers » / « Téléchargements », pas depuis un aperçu.
